@@ -93,14 +93,18 @@ sequentialCombineFeatureTibble <- function(readClassList,
 updateStartEndReadCount <- function(combinedFeatureTibble){
     sampleChainRows <- rbindlist(combinedFeatureTibble$sampleChainRows)
     chains <- as.data.table(combinedFeatureTibble$chains)
-    readCount <- sampleChainRows[, .(readCount = sum(readCount)), keyby = chain]$readCount
-    return(data.table(
-        start = readCountWeightedMedian(sampleChainRows$chain, sampleChainRows$start, sampleChainRows$readCount),
-        end = readCountWeightedMedian(sampleChainRows$chain, sampleChainRows$end, sampleChainRows$readCount),
+    readCount <- sampleChainRows[, .(readCount = sum(readCount)),
+        keyby = chain]$readCount
+    combinedFeatureTibble <- data.table(
+        start = readCountWeightedMedian(sampleChainRows$chain,
+            sampleChainRows$start, sampleChainRows$readCount),
+        end = readCountWeightedMedian(sampleChainRows$chain,
+            sampleChainRows$end, sampleChainRows$readCount),
         readCount = readCount,
         chains[, .(intronStarts, intronEnds, chr, strand, maxTxScore,
             maxTxScore.noFit, NSampleReadCount, NSampleReadProp,
-            NSampleTxScore)]))
+            NSampleTxScore)])
+    return(combinedFeatureTibble)
 }
 
 #' Get the median of each chain's start or end across samples, weighted by
@@ -113,8 +117,9 @@ readCountWeightedMedian <- function(chain, value, readCount){
     cum <- cumsum(as.numeric(readCount[ord]))
     last <- cumsum(tabulate(chain))
     prior <- c(0, cum[last])[seq_along(last)]
-    return(value[ord][findInterval(prior + floor((cum[last] - prior) / 2) + 0.5,
-        cum) + 1L])
+    chainMedians <- value[ord][findInterval(
+        prior + floor((cum[last] - prior) / 2) + 0.5, cum) + 1L]
+    return(chainMedians)
 }
 
 
@@ -125,15 +130,17 @@ readCountWeightedMedian <- function(chain, value, readCount){
 #' @noRd
 combineFeatureTibble <- function(combinedFeatureTibble,
         featureTibbleSummarised, intraGroup = TRUE){
-    new <- featureTibbleSummarised
+    newTables <- featureTibbleSummarised
     if (intraGroup) {
-        new <- list(chains = select(new, -start, -end, -readCount),
-            sampleChainRows = list(data.table(chain = seq_len(nrow(new)),
-                start = new$start, end = new$end, readCount = new$readCount)))
+        newTables <- list(
+            chains = select(newTables, -start, -end, -readCount),
+            sampleChainRows = list(data.table(
+                chain = seq_len(nrow(newTables)), start = newTables$start,
+                end = newTables$end, readCount = newTables$readCount)))
     }
-    if (is.null(combinedFeatureTibble)) return(new)
-    combinedTable <- full_join(combinedFeatureTibble$chains,
-            mutate(new$chains, newRow = row_number()),
+    if (is.null(combinedFeatureTibble)) return(newTables)
+    joinedChains <- full_join(combinedFeatureTibble$chains,
+            mutate(newTables$chains, newRow = row_number()),
             by = c('intronStarts', 'intronEnds', 'chr', 'strand'),
             suffix = c('.combined', '.new')) %>%
         mutate(NSampleReadCount = pmax0NA(NSampleReadCount.combined) +
@@ -149,14 +156,15 @@ combineFeatureTibble <- function(combinedFeatureTibble,
         select(intronStarts, intronEnds, chr, strand, NSampleReadCount,
             NSampleReadProp, NSampleTxScore, maxTxScore, maxTxScore.noFit,
             newRow)
-    rowOfNew <- integer(nrow(new$chains))
-    inNew <- which(!is.na(combinedTable$newRow))
-    rowOfNew[combinedTable$newRow[inNew]] <- inNew
-    newSampleChainRows <- lapply(new$sampleChainRows,
+    rowOfNew <- integer(nrow(newTables$chains))
+    inNew <- which(!is.na(joinedChains$newRow))
+    rowOfNew[joinedChains$newRow[inNew]] <- inNew
+    newSampleChainRows <- lapply(newTables$sampleChainRows,
         function(x) x[, chain := rowOfNew[chain]])
-    return(list(chains = select(combinedTable, -newRow),
+    combinedTables <- list(chains = select(joinedChains, -newRow),
         sampleChainRows = c(combinedFeatureTibble$sampleChainRows,
-            newSampleChainRows)))
+            newSampleChainRows))
+    return(combinedTables)
 }
 #' pmax replace NAs with 0
 #' @noRd
