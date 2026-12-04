@@ -1,3 +1,8 @@
+bambu v3.16.1 (change date: 2026-12-04)
+==========================================
+Minor changes:
+    * Improve the memory usage and runtime of transcript discovery when combining novel transcript candidates across samples
+
 bambu v3.15.1 (change date: 2026-10-02)
 ==========================================
 Minor changes:
