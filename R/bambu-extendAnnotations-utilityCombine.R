@@ -94,7 +94,7 @@ updateStartEndReadCount <- function(combinedFeatureTibble){
     sampleChainRows <- rbindlist(combinedFeatureTibble$sampleChainRows)
     chains <- as.data.table(combinedFeatureTibble$chains)
     readCount <- sampleChainRows[, .(readCount = sum(readCount)),
-        keyby = chain]$readCount
+        keyby = chain]$readCount # relies on chains being numbered 1 to n
     combinedFeatureTibble <- data.table(
         start = readCountWeightedMedian(sampleChainRows$chain,
             sampleChainRows$start, sampleChainRows$readCount),
@@ -115,7 +115,7 @@ updateStartEndReadCount <- function(combinedFeatureTibble){
 readCountWeightedMedian <- function(chain, value, readCount){
     ord <- order(chain, value, method = "radix")
     cum <- cumsum(as.numeric(readCount[ord]))
-    last <- cumsum(tabulate(chain))
+    last <- cumsum(tabulate(chain)) # relies on chains being numbered 1 to n
     prior <- c(0, cum[last])[seq_along(last)]
     chainMedians <- value[ord][findInterval(
         prior + floor((cum[last] - prior) / 2) + 0.5, cum) + 1L]
@@ -126,7 +126,10 @@ readCountWeightedMedian <- function(chain, value, readCount){
 #' Function to combine featureTibble and create the NSample variables.
 #' Returns a list: chains has one row per intron chain, and sampleChainRows
 #' holds a row number, and the start, end and readCount of each chain from
-#' each sample in long form.
+#' each sample in long form. For a full_join(x, y), row numbers remain valid
+#' because chains in x are always preserved in their original order, and
+#' because we expect each chain to appear in at least one sample and at most
+#' once per sample.
 #' @noRd
 combineFeatureTibble <- function(combinedFeatureTibble,
         featureTibbleSummarised, intraGroup = TRUE){
