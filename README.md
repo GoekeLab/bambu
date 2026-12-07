@@ -497,6 +497,13 @@ rowData(se)
  
 
 ### Release History
+**bambu v3.16.1**
+
+Release date: 2026-10-02
+
+Minor changes:
+ - Improve the memory usage and runtime of transcript discovery when combining novel transcript candidates across samples [issue](https://github.com/GoekeLab/bambu/issues/587)
+
 
 **bambu v3.15.1**
 

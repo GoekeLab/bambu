@@ -79,78 +79,95 @@ sequentialCombineFeatureTibble <- function(readClassList,
                     min.txScore.singleExon = min.txScore.singleExon)
         }
         combinedFeatureTibble <- combineFeatureTibble(combinedFeatureTibble,
-            combinedListNew, index = indexList[s], intraGroup)
+            combinedListNew, intraGroup)
     }
     return(combinedFeatureTibble)
 }
 
 
 
-#' @noRd 
+#' Collapse the long-form sample chain rows to one row per intron chain,
+#' containing the read count-weighted median start and end coordinates and
+#' the total read count
+#' @noRd
 updateStartEndReadCount <- function(combinedFeatureTibble){
-    setDT(combinedFeatureTibble)
-    combinedFeatureTibble[, rowID := .I]
-    
-    colNames <- colnames(combinedFeatureTibble)
-    readCountCols <- sort(colNames[grep("^readCount", colNames)]) # to make sure it's ordered by sample name
-    startCols <- sort(colNames[grep("^start", colNames)])
-    endCols <- sort(colNames[grep("^end", colNames)])
-    
-    startEndDt <- combinedFeatureTibble[, 
-        .(start = readCountWeightedMedian(.SD,x,y),
-        end = readCountWeightedMedian(.SD,z,y),
-        readCount = sum(.SD[,y], na.rm = TRUE)),
-        by = rowID,  env = I(list(x = startCols, y = readCountCols,z = endCols))]
-
-    combinedFeatureTibble <- startEndDt[combinedFeatureTibble[,.(intronStarts, intronEnds, chr, strand, maxTxScore, 
-                                                                 maxTxScore.noFit, NSampleReadCount, NSampleReadProp, 
-                                                                 NSampleTxScore, rowID)], on = "rowID"]
-    combinedFeatureTibble[, rowID := NULL]
+    sampleChainRows <- rbindlist(combinedFeatureTibble$sampleChainRows)
+    chains <- as.data.table(combinedFeatureTibble$chains)
+    readCount <- sampleChainRows[, .(readCount = sum(readCount)),
+        keyby = chain]$readCount # relies on chains being numbered 1 to n
+    combinedFeatureTibble <- data.table(
+        start = readCountWeightedMedian(sampleChainRows$chain,
+            sampleChainRows$start, sampleChainRows$readCount),
+        end = readCountWeightedMedian(sampleChainRows$chain,
+            sampleChainRows$end, sampleChainRows$readCount),
+        readCount = readCount,
+        chains[, .(intronStarts, intronEnds, chr, strand, maxTxScore,
+            maxTxScore.noFit, NSampleReadCount, NSampleReadProp,
+            NSampleTxScore)])
     return(combinedFeatureTibble)
 }
 
-#' Function to get median value without interpolation using certain column names
+#' Get the median of each chain's start or end across samples, weighted by
+#' read count. Sorts all rows by chain and value, and keeps a running total
+#' of the read count within each chain. For a chain with N reads, picks the
+#' first row whose running total reaches floor(N/2)+1
 #' @noRd
-readCountWeightedMedian <- function(dt, valuevar, timesvar){
-    sortVector <- rep(na.omit(unlist(dt[,..valuevar])), 
-                times = as.integer(na.omit(unlist(dt[,..timesvar]))))
-    return(min(sortVector[sortVector>=quantile(sortVector, probs = 0.5)]))
+readCountWeightedMedian <- function(chain, value, readCount){
+    ord <- order(chain, value, method = "radix")
+    cum <- cumsum(as.numeric(readCount[ord]))
+    last <- cumsum(tabulate(chain)) # relies on chains being numbered 1 to n
+    prior <- c(0, cum[last])[seq_along(last)]
+    chainMedians <- value[ord][findInterval(
+        prior + floor((cum[last] - prior) / 2) + 0.5, cum) + 1L]
+    return(chainMedians)
 }
 
 
-#' Function to combine featureTibble and create the NSample variables 
+#' Function to combine featureTibble and create the NSample variables.
+#' Returns a list: chains has one row per intron chain, and sampleChainRows
+#' holds a row number, and the start, end and readCount of each chain from
+#' each sample in long form. For a full_join(x, y), row numbers remain valid
+#' because chains in x are always preserved in their original order, and
+#' because we expect each chain to appear in at least one sample and at most
+#' once per sample.
 #' @noRd
 combineFeatureTibble <- function(combinedFeatureTibble,
-        featureTibbleSummarised, index=1, intraGroup = TRUE){ 
-    if (is.null(combinedFeatureTibble)) { 
-        combinedTable <- featureTibbleSummarised %>% 
-            select(intronStarts, intronEnds, chr, strand, maxTxScore, 
-            maxTxScore.noFit, NSampleReadCount, NSampleReadProp,NSampleTxScore, 
-            starts_with('start'), starts_with('end'), starts_with('readCount'))
-    } else { 
-        combinedTable = full_join(combinedFeatureTibble, 
-            featureTibbleSummarised, by = c('intronStarts', 'intronEnds', 'chr',
-            'strand'), suffix=c('.combined','.new')) %>% 
-            mutate(NSampleReadCount=pmax0NA(NSampleReadCount.combined) + 
-                        pmax0NA(NSampleReadCount.new), 
-                    NSampleReadProp = pmax0NA(NSampleReadProp.combined) + 
-                        pmax0NA(NSampleReadProp.new), 
-                    NSampleTxScore = pmax0NA(NSampleTxScore.combined) + 
-                        pmax0NA(NSampleTxScore.new),
-                    maxTxScore = pmax(maxTxScore.combined, 
-                        maxTxScore.new, na.rm = TRUE),
-                    maxTxScore.noFit = pmax(maxTxScore.noFit.combined, 
-                        maxTxScore.noFit.new, na.rm = TRUE)) %>% 
-            select(intronStarts, intronEnds, chr, strand,
-            NSampleReadCount, NSampleReadProp, NSampleTxScore, maxTxScore, 
-            maxTxScore.noFit, starts_with('start'), starts_with('end'), 
-            starts_with('readCount')) 
-    } 
-    if(intraGroup) 
-        combinedTable <- 
-            rename_with(combinedTable, ~gsub('^(end|start|readCount)$',
-                                            paste0('\\1\\.',index), .x)) 
-    return(combinedTable) 
+        featureTibbleSummarised, intraGroup = TRUE){
+    newTables <- featureTibbleSummarised
+    if (intraGroup) {
+        newTables <- list(
+            chains = select(newTables, -start, -end, -readCount),
+            sampleChainRows = list(data.table(
+                chain = seq_len(nrow(newTables)), start = newTables$start,
+                end = newTables$end, readCount = newTables$readCount)))
+    }
+    if (is.null(combinedFeatureTibble)) return(newTables)
+    joinedChains <- full_join(combinedFeatureTibble$chains,
+            mutate(newTables$chains, newRow = row_number()),
+            by = c('intronStarts', 'intronEnds', 'chr', 'strand'),
+            suffix = c('.combined', '.new')) %>%
+        mutate(NSampleReadCount = pmax0NA(NSampleReadCount.combined) +
+                    pmax0NA(NSampleReadCount.new),
+                NSampleReadProp = pmax0NA(NSampleReadProp.combined) +
+                    pmax0NA(NSampleReadProp.new),
+                NSampleTxScore = pmax0NA(NSampleTxScore.combined) +
+                    pmax0NA(NSampleTxScore.new),
+                maxTxScore = pmax(maxTxScore.combined,
+                    maxTxScore.new, na.rm = TRUE),
+                maxTxScore.noFit = pmax(maxTxScore.noFit.combined,
+                    maxTxScore.noFit.new, na.rm = TRUE)) %>%
+        select(intronStarts, intronEnds, chr, strand, NSampleReadCount,
+            NSampleReadProp, NSampleTxScore, maxTxScore, maxTxScore.noFit,
+            newRow)
+    rowOfNew <- integer(nrow(newTables$chains))
+    inNew <- which(!is.na(joinedChains$newRow))
+    rowOfNew[joinedChains$newRow[inNew]] <- inNew
+    newSampleChainRows <- lapply(newTables$sampleChainRows,
+        function(x) x[, chain := rowOfNew[chain]])
+    combinedTables <- list(chains = select(joinedChains, -newRow),
+        sampleChainRows = c(combinedFeatureTibble$sampleChainRows,
+            newSampleChainRows))
+    return(combinedTables)
 }
 #' pmax replace NAs with 0
 #' @noRd
